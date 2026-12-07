@@ -161,11 +161,22 @@ SERVER_DOMAINS = [
     "gvt3.com",
     "youtube.com",
     "ytimg.com",
-    # 扩展市场 / 代码托管
+    # 扩展市场
     "open-vsx.org",
+]
+
+# GitHub 相关域名（单独开关控制，覆盖网页访问、Raw 文件、Release 下载、Pages、容器镜像等）
+GITHUB_DOMAINS = [
     "github.com",
     "githubusercontent.com",
     "githubassets.com",
+    "github.io",
+    "github.dev",
+    "github.blog",
+    "githubapp.com",
+    "githubstatus.com",
+    "ghcr.io",
+    "git.io",
 ]
 
 CREATE_NO_WINDOW = 0x08000000
@@ -1775,7 +1786,8 @@ DEFAULT_PROXY_DNS = (
 
 
 def build_config(section, names, proc_names, include_domains, has_geosite,
-                 for_test=False, front_url="", prefer="", sub_dns=None):
+                 for_test=False, front_url="", prefer="", sub_dns=None,
+                 include_github=True):
     if (front_url or "").strip():
         front_obj = _front_object(front_url)
         section = _rebuild_proxies(section, front_obj, FRONT_NAME)
@@ -1907,8 +1919,12 @@ def build_config(section, names, proc_names, include_domains, has_geosite,
             add("  - AND,((NETWORK,UDP),(DST-PORT,443),(DOMAIN-SUFFIX,%s)),REJECT" % qd)
         if has_geosite:
             add("  - GEOSITE,google,%s" % group)
-            add("  - GEOSITE,github,%s" % group)
         for d in SERVER_DOMAINS:
+            add("  - DOMAIN-SUFFIX,%s,%s" % (d, group))
+    if include_github:
+        if has_geosite:
+            add("  - GEOSITE,github,%s" % group)
+        for d in GITHUB_DOMAINS:
             add("  - DOMAIN-SUFFIX,%s,%s" % (d, group))
     add("  - GEOIP,CN,DIRECT")
     add("  - MATCH,DIRECT")
@@ -2273,6 +2289,7 @@ class AgyProxyApp(tk.Tk):
         self.core_var = tk.StringVar(value="")
         self.proc_var = tk.StringVar(value=DEFAULT_PROC_TEXT)
         self.domains_var = tk.BooleanVar(value=True)
+        self.github_domains_var = tk.BooleanVar(value=True)
         self.front_var = tk.StringVar(value="")
         self.front_mode_var = tk.StringVar(value=FRONT_DIRECT)
 
@@ -2597,25 +2614,17 @@ class AgyProxyApp(tk.Tk):
         row_proc = ttk.Frame(frm_sys, style="Card.TFrame")
         row_proc.pack(fill="x", pady=(0, 5))
         ttk.Label(row_proc, text="代理进程", width=10, style="Card.TLabel").pack(side="left")
-        ttk.Entry(row_proc, textvariable=self.proc_var).pack(side="left", fill="x", expand=True, padx=(4, 10))
-        if os.path.isfile(CHK_ON_PNG) and os.path.isfile(CHK_OFF_PNG):
-            self._chk_on_img = tk.PhotoImage(file=CHK_ON_PNG)
-            self._chk_off_img = tk.PhotoImage(file=CHK_OFF_PNG)
-            tk.Checkbutton(
-                row_proc, text=" 同时代理 Google / Antigravity 登录域名",
-                variable=self.domains_var,
-                image=self._chk_off_img, selectimage=self._chk_on_img,
-                indicatoron=False, compound="left", bd=0,
-                bg="#FFFFFF", activebackground="#FFFFFF", selectcolor="#FFFFFF",
-                fg="#1E293B", activeforeground="#1E293B",
-                font=("Microsoft YaHei UI", 9), highlightthickness=0, cursor="hand2",
-            ).pack(side="left")
-        else:
-            tk.Checkbutton(
-                row_proc, text="同时代理 Google / Antigravity 登录域名",
-                variable=self.domains_var, bg="#FFFFFF", activebackground="#FFFFFF",
-                fg="#1E293B", font=("Microsoft YaHei UI", 9), highlightthickness=0,
-            ).pack(side="left")
+        ttk.Entry(row_proc, textvariable=self.proc_var).pack(side="left", fill="x", expand=True, padx=(4, 0))
+
+        row_domains = ttk.Frame(frm_sys, style="Card.TFrame")
+        row_domains.pack(fill="x", pady=(0, 5))
+        ttk.Label(row_domains, text="分流域名", width=10, style="Card.TLabel").pack(side="left")
+        self._make_checkbox(
+            row_domains, "同时代理 Google / Antigravity 登录域名", self.domains_var,
+        ).pack(side="left", padx=(4, 16))
+        self._make_checkbox(
+            row_domains, "同时代理 GitHub 相关域名", self.github_domains_var,
+        ).pack(side="left")
 
         row_core = ttk.Frame(frm_sys, style="Card.TFrame")
         row_core.pack(fill="x")
@@ -2652,6 +2661,32 @@ class AgyProxyApp(tk.Tk):
             insertbackground="#E2E8F0", relief="flat", bd=0, padx=6, pady=6,
         )
         self.txt_log.pack(fill="both", expand=True)
+
+    def _make_checkbox(self, parent, text, variable):
+        """创建统一样式的复选框（有自定义图片资源时优先使用图标样式）。"""
+        if not hasattr(self, "_chk_on_img"):
+            if os.path.isfile(CHK_ON_PNG) and os.path.isfile(CHK_OFF_PNG):
+                self._chk_on_img = tk.PhotoImage(file=CHK_ON_PNG)
+                self._chk_off_img = tk.PhotoImage(file=CHK_OFF_PNG)
+            else:
+                self._chk_on_img = None
+                self._chk_off_img = None
+
+        if self._chk_on_img and self._chk_off_img:
+            return tk.Checkbutton(
+                parent, text=" " + text,
+                variable=variable,
+                image=self._chk_off_img, selectimage=self._chk_on_img,
+                indicatoron=False, compound="left", bd=0,
+                bg="#FFFFFF", activebackground="#FFFFFF", selectcolor="#FFFFFF",
+                fg="#1E293B", activeforeground="#1E293B",
+                font=("Microsoft YaHei UI", 9), highlightthickness=0, cursor="hand2",
+            )
+        return tk.Checkbutton(
+            parent, text=text,
+            variable=variable, bg="#FFFFFF", activebackground="#FFFFFF",
+            fg="#1E293B", font=("Microsoft YaHei UI", 9), highlightthickness=0,
+        )
 
     def _update_status_style(self):
         st = self.status_var.get()
@@ -2760,6 +2795,8 @@ class AgyProxyApp(tk.Tk):
             self.sub_var.set(data["sub_url"])
         if "include_domains" in data:
             self.domains_var.set(bool(data["include_domains"]))
+        if "include_github" in data:
+            self.github_domains_var.set(bool(data["include_github"]))
 
         if data.get("tools_path"):
             self.tools_path_var.set(data["tools_path"])
@@ -2794,6 +2831,7 @@ class AgyProxyApp(tk.Tk):
                     "selected_node": self.selected_node,
                     "dns_settings": self.dns_settings or {},
                     "include_domains": self.domains_var.get(),
+                    "include_github": self.github_domains_var.get(),
                     "tools_path": self.tools_path_var.get().strip(),
                     "ide_path": self.ide_path_var.get().strip(),
                     "close_action": self.close_action,
@@ -3315,7 +3353,8 @@ class AgyProxyApp(tk.Tk):
             cfg = build_config(section, names, procs or [DEFAULT_PROC],
                                self.domains_var.get(), has_geosite, for_test=True,
                                front_url=self._front_value(), prefer=order[0],
-                               sub_dns=self._dns_for_config())
+                               sub_dns=self._dns_for_config(),
+                               include_github=self.github_domains_var.get())
         except Exception as e:
             self._auto_fail(str(e))
             return
@@ -3408,7 +3447,8 @@ class AgyProxyApp(tk.Tk):
         prefer = self._selected_name()
         cfg = build_config(section, names, procs, self.domains_var.get(), has_geosite,
                            front_url=self._front_value(), prefer=prefer,
-                           sub_dns=self._dns_for_config())
+                           sub_dns=self._dns_for_config(),
+                           include_github=self.github_domains_var.get())
 
         os.makedirs(WORK_DIR, exist_ok=True)
         with open(CFG_PATH, "w", encoding="utf-8", newline="\n") as f:
@@ -3465,7 +3505,8 @@ class AgyProxyApp(tk.Tk):
             cfg = build_config(section, names, procs or [DEFAULT_PROC],
                                self.domains_var.get(), has_geosite, for_test=True,
                                front_url=self._front_value(), prefer=self._selected_name(),
-                               sub_dns=dns)
+                               sub_dns=dns,
+                               include_github=self.github_domains_var.get())
         except Exception as e:
             messagebox.showerror("配置错误", str(e))
             return
