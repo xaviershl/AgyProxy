@@ -1849,6 +1849,27 @@ def build_config(section, names, proc_names, include_domains, has_geosite,
         add(sub_dns["hosts"])
         add("")
 
+    # 启用协议嗅探：当浏览器在开启代理前已缓存 DNS、开启 DoH（安全 DNS）或通过局域网 DNS
+    # 绕过 fake-ip 直接用 IP 连出时，从 TLS/QUIC SNI 与 HTTP Host 还原真实域名，
+    # 并覆盖可能被污染的目标 IP，确保 Google / GitHub 等域名规则与 QUIC 屏蔽规则生效。
+    add("sniffer:")
+    add("  enable: true")
+    add("  force-dns-mapping: true")
+    add("  parse-pure-ip: true")
+    add("  override-destination: true")
+    add("  sniff:")
+    add("    HTTP:")
+    add("      ports: [80, 8080-8880]")
+    add("      override-destination: true")
+    add("    TLS:")
+    add("      ports: [443, 8443]")
+    add("    QUIC:")
+    add("      ports: [443, 8443]")
+    add("  skip-domain:")
+    add("    - 'Mijia Cloud'")
+    add("    - '+.push.apple.com'")
+    add("")
+
     add("tun:")
     add("  enable: %s" % ("false" if for_test else "true"))
     add("  device: %s" % TUN_DEVICE)
