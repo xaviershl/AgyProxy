@@ -573,6 +573,32 @@ def relaunch_as_admin():
             pass
 
 
+def launch_target_path(path, as_admin=False):
+    """按指定权限启动快捷方式或可执行文件。"""
+    norm_path = os.path.abspath(os.path.normpath(path))
+    if as_admin:
+        if is_admin():
+            os.startfile(norm_path)
+            return
+        workdir = os.path.dirname(norm_path) or None
+        ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", norm_path, None, workdir, 1)
+        if ret <= 32:
+            raise OSError("管理员启动失败（ShellExecuteW 返回 %d）" % ret)
+        return
+
+    if not is_admin():
+        os.startfile(norm_path)
+        return
+
+    # 主程序以管理员身份运行时，直接 os.startfile 会让子进程继承管理员令牌；
+    # 通过 explorer.exe 转交桌面 Shell，可以普通用户权限启动目标程序。
+    explorer_exe = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "explorer.exe")
+    if os.path.isfile(explorer_exe):
+        subprocess.Popen('"%s" "%s"' % (explorer_exe, norm_path), close_fds=True)
+    else:
+        os.startfile(norm_path)
+
+
 def enable_dpi_awareness():
     """开启 Windows 高分屏 DPI 感知，避免界面字体发糊。"""
     try:
@@ -2327,9 +2353,14 @@ class AgyProxyApp(tk.Tk):
         self.sub_status_var = tk.StringVar(value="")
         self.sub_section = ""
 
-        # 快捷方式路径
+        # 快捷方式路径与启动权限
         self.tools_path_var = tk.StringVar(value="")
         self.ide_path_var = tk.StringVar(value="")
+        self.tools_admin_var = tk.BooleanVar(value=False)
+        self.ide_admin_var = tk.BooleanVar(value=False)
+        self._apps_expanded = False
+        self._log_expanded = True
+        self._saved_log_win_height = 860
 
         self.status_var = tk.StringVar(value="未运行")
         self.close_action = ""  # "", "tray", "exit"
@@ -2407,6 +2438,8 @@ class AgyProxyApp(tk.Tk):
         style.configure("Card.TFrame", background=card)
         style.configure("Card.TLabelframe", background=card, bordercolor=border,
                         relief="solid", borderwidth=1, padding=(10, 6, 10, 8))
+        style.configure("CardCollapsed.TLabelframe", background=card, bordercolor=border,
+                        relief="solid", borderwidth=1, padding=(10, 2, 10, 2))
         style.configure("Card.TLabelframe.Label", background=card, foreground="#0F172A",
                         font=font_bold)
         style.configure("Card.TLabel", background=card, foreground=text)
@@ -2466,8 +2499,10 @@ class AgyProxyApp(tk.Tk):
         self.lbl_status_badge.pack(side="right", pady=2)
 
         # 1. 代理配置（ISP 代理 / 订阅链接 2 选 1）
-        frm_proxy = ttk.LabelFrame(self, text="1. 代理配置（二选一）", style="Card.TLabelframe")
-        frm_proxy.pack(fill="x", **pad)
+        _lf_proxy, frm_proxy, self._toggle_proxy_section = self._make_collapsible_section(
+            "1. 代理配置（二选一）", expanded=True, fill="x", expand=False, pack_kw=pad,
+            on_toggle=lambda _exp: self._fit_window_if_log_collapsed(),
+        )
 
         mode_bar = ttk.Frame(frm_proxy, style="Card.TFrame")
         mode_bar.pack(fill="x", pady=(2, 6))
@@ -2584,53 +2619,53 @@ class AgyProxyApp(tk.Tk):
         self.lbl_front_tip.pack(anchor="w", pady=(3, 0))
 
         # 2. 快捷启动软件（需先启动代理）
-        frm_apps = ttk.LabelFrame(self, text="2. 快捷启动软件（需先启动代理）", style="Card.TLabelframe")
-        frm_apps.pack(fill="x", **pad)
+        _lf_apps, frm_apps, self._toggle_apps_section = self._make_collapsible_section(
+            "2. 快捷启动软件（需先启动代理）", expanded=self._apps_expanded,
+            fill="x", expand=False, pack_kw=pad,
+            collapse_body=False, on_toggle=self._on_apps_fold_change,
+        )
 
-        gate_row = ttk.Frame(frm_apps, style="Card.TFrame")
-        gate_row.pack(fill="x", pady=(0, 6))
+        self.gate_row = ttk.Frame(frm_apps, style="Card.TFrame")
+        self.gate_row.pack(fill="x", pady=0)
         self.lbl_launch_gate = tk.Label(
-            gate_row, text="⚠ 请先启动代理，才能开启 Antigravity Tools 和 Antigravity IDE",
+            self.gate_row, text="⚠ 请先启动代理，才能开启 Antigravity Tools 和 Antigravity IDE",
             bg="#FFFFFF", fg="#D97706", font=("Microsoft YaHei UI", 8, "bold"),
         )
         self.lbl_launch_gate.pack(side="left")
-        ttk.Button(gate_row, text="一键启动全部", style="Success.TButton",
-                   command=self._launch_both_apps).pack(side="right")
-        ttk.Button(gate_row, text="自动识别快捷方式",
-                   command=lambda: self._auto_detect_shortcuts(force=True, log_result=True)
-                   ).pack(side="right", padx=(0, 8))
 
-        row_tools = ttk.Frame(frm_apps, style="Card.TFrame")
-        row_tools.pack(fill="x", pady=(0, 5))
-        ttk.Label(row_tools, text="Antigravity Tools", width=16, style="Card.TLabel").pack(side="left")
-        ttk.Entry(row_tools, textvariable=self.tools_path_var).pack(side="left", fill="x", expand=True, padx=(4, 6))
-        ttk.Button(row_tools, text="浏览", width=6,
-                   command=lambda: self._pick_shortcut("Antigravity Tools", self.tools_path_var)).pack(side="left")
-        ttk.Button(row_tools, text="下载", width=6,
-                   command=self._download_tools).pack(side="left", padx=(6, 0))
-        self.btn_launch_tools = ttk.Button(
-            row_tools, text="启动", width=7,
-            command=lambda: self._launch_app("Antigravity Tools", self.tools_path_var),
+        self.btn_launch_all = ttk.Button(
+            self.gate_row, text="一键启动全部", style="Success.TButton",
+            command=self._launch_both_apps,
         )
-        self.btn_launch_tools.pack(side="left", padx=(6, 0))
+        self.btn_launch_tools_quick = ttk.Button(
+            self.gate_row, text="启动 Tools",
+            command=lambda: self._launch_app("Antigravity Tools", self.tools_path_var, self.tools_admin_var),
+        )
+        self.btn_launch_ide_quick = ttk.Button(
+            self.gate_row, text="启动 Antigravity IDE",
+            command=lambda: self._launch_app("Antigravity IDE", self.ide_path_var, self.ide_admin_var),
+        )
+        self.btn_auto_detect = ttk.Button(
+            self.gate_row, text="自动识别快捷方式",
+            command=lambda: self._auto_detect_shortcuts(force=True, log_result=True),
+        )
 
-        row_ide = ttk.Frame(frm_apps, style="Card.TFrame")
-        row_ide.pack(fill="x")
-        ttk.Label(row_ide, text="Antigravity IDE", width=16, style="Card.TLabel").pack(side="left")
-        ttk.Entry(row_ide, textvariable=self.ide_path_var).pack(side="left", fill="x", expand=True, padx=(4, 6))
-        ttk.Button(row_ide, text="浏览", width=6,
-                   command=lambda: self._pick_shortcut("Antigravity IDE", self.ide_path_var)).pack(side="left")
-        ttk.Button(row_ide, text="下载", width=6,
-                   command=self._download_ide).pack(side="left", padx=(6, 0))
-        self.btn_launch_ide = ttk.Button(
-            row_ide, text="启动", width=7,
-            command=lambda: self._launch_app("Antigravity IDE", self.ide_path_var),
+        self.frm_apps_detail = ttk.Frame(frm_apps, style="Card.TFrame")
+        self.btn_launch_tools = self._build_app_row(
+            self.frm_apps_detail, "Antigravity Tools", self.tools_path_var, self.tools_admin_var,
+            self._download_tools, pady=(0, 5),
         )
-        self.btn_launch_ide.pack(side="left", padx=(6, 0))
+        self.btn_launch_ide = self._build_app_row(
+            self.frm_apps_detail, "Antigravity IDE", self.ide_path_var, self.ide_admin_var,
+            self._download_ide, pady=0,
+        )
+        self._apply_apps_fold_state()
 
         # 3. 分流进程与内核
-        frm_sys = ttk.LabelFrame(self, text="3. 分流进程与内核", style="Card.TLabelframe")
-        frm_sys.pack(fill="x", **pad)
+        _lf_sys, frm_sys, self._toggle_sys_section = self._make_collapsible_section(
+            "3. 分流进程与内核", expanded=True, fill="x", expand=False, pack_kw=pad,
+            on_toggle=lambda _exp: self._fit_window_if_log_collapsed(),
+        )
 
         row_proc = ttk.Frame(frm_sys, style="Card.TFrame")
         row_proc.pack(fill="x", pady=(0, 5))
@@ -2673,8 +2708,11 @@ class AgyProxyApp(tk.Tk):
         ttk.Button(frm_run, text="清空日志", command=self._clear_log).pack(side="right")
 
         # 5. 运行日志
-        frm_log = ttk.LabelFrame(self, text="4. 运行日志", style="Card.TLabelframe")
-        frm_log.pack(fill="both", expand=True, padx=12, pady=(2, 10))
+        _lf_log, frm_log, self._toggle_log_section = self._make_collapsible_section(
+            "4. 运行日志", expanded=True, fill="both", expand=True,
+            pack_kw={"padx": 12, "pady": (2, 10)},
+            on_toggle=self._on_log_fold_change,
+        )
 
         self.txt_log = scrolledtext.ScrolledText(
             frm_log, height=7, state="disabled",
@@ -2683,7 +2721,162 @@ class AgyProxyApp(tk.Tk):
         )
         self.txt_log.pack(fill="both", expand=True)
 
-    def _make_checkbox(self, parent, text, variable):
+    def _make_collapsible_section(
+        self, title, expanded=True, fill="x", expand=False, pack_kw=None,
+        collapse_body=True, on_toggle=None,
+    ):
+        """创建标题栏带折叠/展开图标的卡片区块，返回 (labelframe, body_frame, toggle_fn)。"""
+        state = {"expanded": expanded}
+        hdr = tk.Frame(self, bg="#FFFFFF", cursor="hand2")
+        lbl_icon = tk.Label(
+            hdr, text="▾" if expanded else "▸",
+            bg="#FFFFFF", fg="#475569",
+            font=("Microsoft YaHei UI", 9, "bold"),
+            padx=2, cursor="hand2",
+        )
+        lbl_icon.pack(side="left")
+        lbl_title = tk.Label(
+            hdr, text=title,
+            bg="#FFFFFF", fg="#0F172A",
+            font=("Microsoft YaHei UI", 9, "bold"),
+            padx=2, cursor="hand2",
+        )
+        lbl_title.pack(side="left")
+
+        use_collapsed_style = (not expanded) and collapse_body
+        style_name = "CardCollapsed.TLabelframe" if use_collapsed_style else "Card.TLabelframe"
+        lf = ttk.LabelFrame(self, labelwidget=hdr, style=style_name)
+        lf.pack(fill=fill, expand=expand, **(pack_kw or {}))
+        body = ttk.Frame(lf, style="Card.TFrame")
+        if expanded or not collapse_body:
+            body.pack(fill=fill, expand=expand)
+
+        def apply_state():
+            if state["expanded"]:
+                lbl_icon.configure(text="▾")
+                if collapse_body:
+                    lf.configure(height=0, style="Card.TLabelframe")
+                    lf.pack_configure(fill=fill, expand=expand)
+                    body.pack(fill=fill, expand=expand)
+            else:
+                lbl_icon.configure(text="▸")
+                if collapse_body:
+                    body.pack_forget()
+                    hdr.update_idletasks()
+                    lf.configure(
+                        height=max(28, hdr.winfo_reqheight() + 8),
+                        style="CardCollapsed.TLabelframe",
+                    )
+                    lf.pack_configure(fill="x", expand=False)
+
+        def toggle(_event=None):
+            state["expanded"] = not state["expanded"]
+            apply_state()
+            if on_toggle is not None:
+                on_toggle(state["expanded"])
+
+        def on_enter(_event):
+            lbl_icon.configure(fg="#2563EB")
+            lbl_title.configure(fg="#2563EB")
+
+        def on_leave(_event):
+            lbl_icon.configure(fg="#475569")
+            lbl_title.configure(fg="#0F172A")
+
+        for w in (hdr, lbl_icon, lbl_title):
+            w.bind("<Button-1>", toggle)
+            w.bind("<Enter>", on_enter)
+            w.bind("<Leave>", on_leave)
+
+        return lf, body, toggle
+
+    def _on_apps_fold_change(self, expanded):
+        """同步第 2 板块折叠状态与内部快捷按钮布局。"""
+        self._apps_expanded = expanded
+        self._apply_apps_fold_state()
+        self._fit_window_if_log_collapsed()
+
+    def _on_log_fold_change(self, expanded):
+        """折叠运行日志时自动收缩窗口高度，展开时恢复原高度。"""
+        self._log_expanded = expanded
+        try:
+            if self.state() == "zoomed":
+                return
+        except Exception:
+            pass
+
+        if not expanded:
+            cur_h = self.winfo_height()
+            if cur_h > 0:
+                self._saved_log_win_height = cur_h
+            self._fit_window_if_log_collapsed()
+        else:
+            self.update_idletasks()
+            target_h = max(720, self._saved_log_win_height or 860, self.winfo_reqheight())
+            cur_w = max(780, self.winfo_width())
+            self.minsize(780, 720)
+            self.geometry("%dx%d" % (cur_w, target_h))
+
+    def _fit_window_if_log_collapsed(self):
+        """当运行日志处于折叠状态时，按实际内容高度自适应窗口高度，避免底部空白。"""
+        if self._log_expanded:
+            return
+        try:
+            if self.state() == "zoomed":
+                return
+        except Exception:
+            pass
+        self.update_idletasks()
+        target_h = self.winfo_reqheight()
+        cur_w = max(780, self.winfo_width())
+        self.minsize(780, min(target_h, 720))
+        self.geometry("%dx%d" % (cur_w, target_h))
+
+    def _apply_apps_fold_state(self):
+        """按当前折叠状态重排第 2 板块按钮与详情行。"""
+        for widget in (
+            self.btn_auto_detect,
+            self.btn_launch_all,
+            self.btn_launch_tools_quick,
+            self.btn_launch_ide_quick,
+        ):
+            widget.pack_forget()
+
+        if self._apps_expanded:
+            self.gate_row.pack_configure(pady=(0, 6))
+            # side="right" 从右往左排列：[自动识别快捷方式] [一键启动全部]
+            self.btn_launch_all.pack(side="right")
+            self.btn_auto_detect.pack(side="right", padx=(0, 8))
+            self.frm_apps_detail.pack(fill="x")
+        else:
+            self.frm_apps_detail.pack_forget()
+            self.gate_row.pack_configure(pady=0)
+            # side="right" 从右往左排列：[一键启动全部] [启动 Tools] [启动 Antigravity IDE]
+            self.btn_launch_ide_quick.pack(side="right")
+            self.btn_launch_tools_quick.pack(side="right", padx=(0, 6))
+            self.btn_launch_all.pack(side="right", padx=(0, 6))
+
+    def _build_app_row(self, parent, label, path_var, admin_var, download_cmd, pady=0):
+        """构建快捷启动软件行（路径选择、下载引导、管理员启动勾选与启动按钮）。"""
+        row = ttk.Frame(parent, style="Card.TFrame")
+        row.pack(fill="x", pady=pady)
+        ttk.Label(row, text=label, width=16, style="Card.TLabel").pack(side="left")
+        ttk.Entry(row, textvariable=path_var).pack(side="left", fill="x", expand=True, padx=(4, 6))
+        ttk.Button(row, text="浏览", width=6,
+                   command=lambda: self._pick_shortcut(label, path_var)).pack(side="left")
+        ttk.Button(row, text="下载", width=6,
+                   command=download_cmd).pack(side="left", padx=(6, 0))
+        self._make_checkbox(
+            row, "以管理员身份启动", admin_var, command=self._save_settings,
+        ).pack(side="left", padx=(8, 0))
+        btn_launch = ttk.Button(
+            row, text="启动", width=7,
+            command=lambda: self._launch_app(label, path_var, admin_var),
+        )
+        btn_launch.pack(side="left", padx=(8, 0))
+        return btn_launch
+
+    def _make_checkbox(self, parent, text, variable, command=None):
         """创建统一样式的复选框（有自定义图片资源时优先使用图标样式）。"""
         if not hasattr(self, "_chk_on_img"):
             if os.path.isfile(CHK_ON_PNG) and os.path.isfile(CHK_OFF_PNG):
@@ -2693,6 +2886,7 @@ class AgyProxyApp(tk.Tk):
                 self._chk_on_img = None
                 self._chk_off_img = None
 
+        opts = {"command": command} if command is not None else {}
         if self._chk_on_img and self._chk_off_img:
             return tk.Checkbutton(
                 parent, text=" " + text,
@@ -2702,11 +2896,13 @@ class AgyProxyApp(tk.Tk):
                 bg="#FFFFFF", activebackground="#FFFFFF", selectcolor="#FFFFFF",
                 fg="#1E293B", activeforeground="#1E293B",
                 font=("Microsoft YaHei UI", 9), highlightthickness=0, cursor="hand2",
+                **opts,
             )
         return tk.Checkbutton(
             parent, text=text,
             variable=variable, bg="#FFFFFF", activebackground="#FFFFFF",
             fg="#1E293B", font=("Microsoft YaHei UI", 9), highlightthickness=0,
+            **opts,
         )
 
     def _update_status_style(self):
@@ -2823,6 +3019,10 @@ class AgyProxyApp(tk.Tk):
             self.tools_path_var.set(data["tools_path"])
         if data.get("ide_path"):
             self.ide_path_var.set(data["ide_path"])
+        if "tools_admin" in data:
+            self.tools_admin_var.set(bool(data["tools_admin"]))
+        if "ide_admin" in data:
+            self.ide_admin_var.set(bool(data["ide_admin"]))
         if data.get("close_action") in ("tray", "exit"):
             self.close_action = data["close_action"]
 
@@ -2855,6 +3055,8 @@ class AgyProxyApp(tk.Tk):
                     "include_github": self.github_domains_var.get(),
                     "tools_path": self.tools_path_var.get().strip(),
                     "ide_path": self.ide_path_var.get().strip(),
+                    "tools_admin": self.tools_admin_var.get(),
+                    "ide_admin": self.ide_admin_var.get(),
                     "close_action": self.close_action,
                 }, f, ensure_ascii=False, indent=2)
         except Exception:
@@ -2869,6 +3071,7 @@ class AgyProxyApp(tk.Tk):
             self.frm_isp.pack(fill="x")
         else:
             self.frm_sub.pack(fill="x")
+        self._fit_window_if_log_collapsed()
 
     def _on_isp_proto_change(self, _event=None):
         proto = self.isp_proto_var.get()
@@ -3027,7 +3230,7 @@ class AgyProxyApp(tk.Tk):
             else:
                 self._download_ide()
 
-    def _launch_app(self, label, path_var):
+    def _launch_app(self, label, path_var, admin_var=None):
         ok, reason = self._is_proxy_running()
         if not ok:
             self.log("[启动软件] 已拦截：代理未启动，禁止开启 %s" % label)
@@ -3039,9 +3242,11 @@ class AgyProxyApp(tk.Tk):
             self._prompt_missing_app(label)
             return False
 
+        as_admin = bool(admin_var.get()) if admin_var is not None else False
         try:
-            os.startfile(path)
-            self.log("[启动软件] 已启动 %s：%s" % (label, path))
+            launch_target_path(path, as_admin=as_admin)
+            mode_text = "管理员身份" if as_admin else "普通权限"
+            self.log("[启动软件] 已以%s启动 %s：%s" % (mode_text, label, path))
             self._save_settings()
             return True
         except Exception as e:
@@ -3056,14 +3261,18 @@ class AgyProxyApp(tk.Tk):
             messagebox.showwarning("代理未启动", reason)
             return
 
+        apps = (
+            ("Antigravity Tools", self.tools_path_var, self.tools_admin_var),
+            ("Antigravity IDE", self.ide_path_var, self.ide_admin_var),
+        )
         launched = []
-        for label, var in (("Antigravity Tools", self.tools_path_var), ("Antigravity IDE", self.ide_path_var)):
+        for label, var, _admin_var in apps:
             p = var.get().strip()
             if not p or not os.path.isfile(p):
                 self._prompt_missing_app(label)
                 return
-        for label, var in (("Antigravity Tools", self.tools_path_var), ("Antigravity IDE", self.ide_path_var)):
-            if self._launch_app(label, var):
+        for label, var, admin_var in apps:
+            if self._launch_app(label, var, admin_var):
                 launched.append(label)
         if launched:
             self.log("[启动软件] 已全部启动：%s" % "、".join(launched))
